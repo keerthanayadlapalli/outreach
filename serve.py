@@ -17,6 +17,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_error(404)
         return super().do_GET()
 
+    def end_headers(self):
+        # Make the browser check for a newer index.html on every load, so edits show up without a hard refresh
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     port = int(os.environ.get("PORT", 8765))

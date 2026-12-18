@@ -72,7 +72,7 @@ def companies(batch):
             break
     return [{"name": h["name"], "slug": h["slug"], "batch": h.get("batch"), "website": h.get("website") or "",
              "one_liner": h.get("one_liner") or "", "industry": h.get("subindustry") or "", "team_size": h.get("team_size"),
-             "launched_at": h.get("launched_at") or 0} for h in hits]
+             "launched_at": h.get("launched_at") or 0, "hiring": bool(h.get("isHiring"))} for h in hits]
 
 
 def domain_of(website):
@@ -112,6 +112,15 @@ def resolves(domain):
         return False
 
 
+def min_years(label):
+    # YC's minExperience: "Any (new grads ok)", "1+ years", "3+ years", ... or empty when not stated
+    label = (label or "").strip()
+    if label.lower().startswith("any"):
+        return 0
+    m = re.match(r"(\d+)\+", label)
+    return int(m.group(1)) if m else None
+
+
 def open_jobs(props):
     # jobPostings is on the same company page as the founders, next to props.company
     jobs = []
@@ -119,7 +128,9 @@ def open_jobs(props):
         if not isinstance(j, dict) or j.get("isIncomplete"):
             continue
         path = j.get("url") or ""
-        jobs.append({"title": j.get("title") or "Open role",
+        jobs.append({"title": (j.get("title") or "Open role").strip(),
+                     "role": j.get("prettyRole") or "",
+                     "exp": min_years(j.get("minExperience")), "exp_label": (j.get("minExperience") or "").strip(),
                      "url": "https://www.ycombinator.com" + path if path.startswith("/") else path})
     return jobs
 

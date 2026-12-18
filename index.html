@@ -79,6 +79,8 @@ footer{color:var(--muted);font-size:13px;margin-top:32px}
   <select id="st" aria-label="Email type"><option value="">All emails</option><option value="valid">Verified</option><option value="unknown">Unverified</option><option value="site">Found on site</option><option value="guess">Guess</option><option value="none">No email</option></select>
   <label class="chk"><input type="checkbox" id="hideSent"> hide sent</label>
   <label class="chk"><input type="checkbox" id="hiring"> hiring</label>
+  <input id="role" placeholder="Role, e.g. product, pm" aria-label="Filter by job title" style="max-width:190px">
+  <select id="exp" aria-label="Experience required"><option value="">Any experience</option><option value="0">New grads ok</option><option value="1">Up to 1 year</option><option value="2">Up to 2 years</option><option value="3">Up to 3 years</option><option value="5">Up to 5 years</option></select>
   <button id="all" type="button">Expand all</button>
   <button id="exportCsv" type="button">Export CSV</button>
 </div>
@@ -153,12 +155,14 @@ function rolesLine(c) {
   const word = c.job_count === 1 ? "open role" : "open roles";
   return `<br><span class="roles">${c.job_count} ${word}</span>`;
 }
+const expTag = j => j.exp_label ? ` <span class="ph">(${esc(j.exp_label)})</span>` : j.exp === null ? ` <span class="ph">(exp. not stated)</span>` : "";
+
 function jobsRow(c) {
   if (c.job_count == null) return "";
   if (!c.job_count) return `<div class="r"><b>Jobs</b>No open roles on YC</div>`;
   const links = (c.jobs || []).map(j => j.url
-    ? `<a class="lnk" href="${url(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a>`
-    : esc(j.title)).join(" · ");
+    ? `<a class="lnk" href="${url(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a>${expTag(j)}`
+    : esc(j.title) + expTag(j)).join(" · ");
   return `<div class="r"><b>Jobs</b>${c.job_count} open on YC${links ? ` · ${links}` : ""}</div>`;
 }
 
@@ -196,29 +200,56 @@ function draft(d) {
 }
 function update() { document.querySelectorAll("details[open]").forEach(draft) }
 
+// Hiring, role and experience are job filters: a company passes only if one of its jobs matches them all
+function jobFilter() {
+  const hiring = $("hiring").checked;
+  const roles = $("role").value.toLowerCase().split(",").map(r => r.trim()).filter(Boolean)
+    .map(r => new RegExp(`\\b${r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`));
+  const expMax = $("exp").value === "" ? null : +$("exp").value;
+  // A job counts only if it matches the role words AND the experience limit; unstated experience is kept
+  const jobOk = j => (!roles.length || roles.some(r => r.test(`${j.title} ${j.role || ""}`.toLowerCase())))
+    && (expMax === null || j.exp == null || j.exp <= expMax);
+  const active = hiring || roles.length > 0 || expMax !== null;
+  return { active, ok: c => !active || (c.jobs || []).some(jobOk) };
+}
+
 function filter() {
-  const q = $("q").value.trim().toLowerCase(), st = $("st").value, hide = $("hideSent").checked, hiring = $("hiring").checked;
+  const q = $("q").value.trim().toLowerCase(), st = $("st").value, hide = $("hideSent").checked, jf = jobFilter();
   let n = 0;
   document.querySelectorAll("details").forEach(d => {
     const ok = (!q || d.dataset.k.includes(q)) && (!st || d.dataset.s === st) && !(hide && d.classList.contains("sent"))
-      && (!hiring || +d.dataset.jobs > 0);
+      && jf.ok(DATA[d.dataset.i]);
     d.style.display = ok ? "" : "none"; n += ok;
   });
   $("shown").textContent = DATA.length ? `${n} of ${DATA.length} shown · ${sent.size} sent` : "";
+  if (ALL.length && !$("load").disabled) progress();
 }
 
 // ALL = every company in the batch; DATA = the ones whose founders are loaded (what the list shows)
 const PAGE = 20;
 const save = () => store.set(`${KEY}-batch-${batch}`, ALL);
 const busy = on => { $("load").disabled = $("more").disabled = on; $("enrich").disabled = on || !DATA.length };
-// A company still needs a fetch when founders are missing, or when an older cache has founders but no job count
-function needsFetch(c) { return !c.error && (!c.founders || c.job_count == null) }
+// A company still needs a fetch when founders are missing, or when an older cache lacks job counts or experience data
+function needsFetch(c) { return !c.error && (!c.founders || c.job_count == null || (c.jobs || []).some(j => !("exp" in j))) }
+const isStale = c => c.founders && needsFetch(c);
+// Companies not loaded yet. With a job filter on, only ones YC marks as hiring can match, so skip the rest
+// (hiring is unknown, so kept, for batches saved before the flag existed)
+const unloaded = active => ALL.filter(c => !c.founders && needsFetch(c) && (!active || c.hiring !== false));
+
 function progress() {
-  const left = ALL.filter(needsFetch).length, failed = DATA.filter(c => c.error).length;
-  const hiring = DATA.filter(c => c.job_count > 0).length;
-  say("loadStatus", `${DATA.length} of ${ALL.length} companies loaded${failed ? `, ${failed} couldn't be loaded` : ""}. ${hiring} with open roles on YC.`, failed > 0);
+  const jf = jobFilter(), left = unloaded(jf.active).length, failed = DATA.filter(c => c.error).length;
+  const matches = DATA.filter(c => c.founders && jf.ok(c)).length;
+  const err = failed ? `, ${failed} couldn't be loaded` : "";
+  if (jf.active) {
+    say("loadStatus", `${matches} matching ${matches === 1 ? "company" : "companies"} found so far (${DATA.length} of ${ALL.length} loaded${err}). ` +
+      (left ? `${left} hiring ${left === 1 ? "company" : "companies"} not checked yet.` : "All hiring companies in this batch have been checked."), failed > 0);
+    $("more").textContent = `Find more matches (${left} hiring ${left === 1 ? "company" : "companies"} left to check)`;
+  } else {
+    const hiring = DATA.filter(c => c.job_count > 0).length;
+    say("loadStatus", `${DATA.length} of ${ALL.length} companies loaded${err}. ${hiring} with open roles on YC.`, failed > 0);
+    $("more").textContent = `Load ${Math.min(PAGE, left)} more (${left} left)`;
+  }
   $("more").hidden = !left;
-  $("more").textContent = `Load ${Math.min(PAGE, left)} more (${left} left)`;
 }
 
 async function loadBatch() {
@@ -231,16 +262,28 @@ async function loadBatch() {
       say("loadStatus", "Loading companies…");
       ALL = (await api({ action: "companies", batch })).sort((a, b) => b.launched_at - a.launched_at);
       save();
+    } else if (ALL.some(c => !("hiring" in c))) {
+      // Saved before the hiring flag existed: add it without touching anything already loaded
+      const flags = new Map((await api({ action: "companies", batch })).map(c => [c.slug, c.hiring]));
+      ALL.forEach(c => { if (flags.has(c.slug)) c.hiring = flags.get(c.slug) });
+      save();
     }
   } catch (e) {
-    busy(false);
-    return say("loadStatus", `Couldn't load this batch: ${e.message}`, true);
+    if (!ALL.length) { busy(false); return say("loadStatus", `Couldn't load this batch: ${e.message}`, true) }
   }
   DATA = ALL.filter(c => c.founders || c.error);
   render();
-  // Fetch on open only for an empty batch, or to fill job counts missing from an older cache
-  const stale = ALL.some(c => c.founders && c.job_count == null && !c.error);
-  if (!DATA.length || stale) return loadMore();
+  if (!DATA.length) return loadMore();
+  // Companies saved by an older version lack job counts or experience data: refresh them now,
+  // so the filters work on everything already loaded
+  const stale = ALL.filter(isStale);
+  if (stale.length) {
+    for (let i = 0; i < stale.length; i += PAGE) {
+      say("loadStatus", `Refreshing ${stale.length} companies saved by an older version…`);
+      if (!await fetchCompanies(stale.slice(i, i + PAGE))) return busy(false);
+    }
+    save();
+  }
   progress(); busy(false);
 }
 
@@ -256,13 +299,10 @@ function mergeCompany(target, fresh) {
   }
 }
 
-async function loadMore() {
-  const next = ALL.filter(needsFetch).slice(0, PAGE);
-  if (!next.length) return progress();
-  busy(true);
+// Fetch up to PAGE companies. Returns false when it stops with an error shown, so callers don't overwrite it
+async function fetchCompanies(list) {
   const chunks = [];
-  for (let i = 0; i < next.length; i += 10) chunks.push(next.slice(i, i + 10));
-  say("loadStatus", `Loading founders and open roles for ${next.length} companies…`);
+  for (let i = 0; i < list.length; i += 10) chunks.push(list.slice(i, i + 10));
   await Promise.all(chunks.map(async chunk => {
     try {
       const res = await api({ action: "founders", slugs: chunk.map(c => c.slug).join(",") });
@@ -271,7 +311,34 @@ async function loadMore() {
     DATA = ALL.filter(c => c.founders || c.error);
     render();
   }));
-  save(); progress(); busy(false);
+  // A server started before the experience filter existed sends jobs without it; refetching can't fix that
+  if (list.some(c => (c.jobs || []).some(j => !("exp" in j)))) {
+    say("loadStatus", "The local server is running old code, so the experience filter can't work. Stop it (Ctrl+C) and start it again with: python serve.py, then reload this page.", true);
+    return false;
+  }
+  return true;
+}
+
+// Without job filters: load the next PAGE companies. With them: keep checking hiring companies
+// until PAGE new matches turn up or there are none left, so the button never promises rows it can't show
+async function loadMore() {
+  busy(true);
+  const jf = jobFilter();
+  let found = 0, checked = 0;
+  while (true) {
+    const next = unloaded(jf.active).slice(0, PAGE);
+    if (!next.length) break;
+    say("loadStatus", jf.active
+      ? `Checking hiring companies for matching roles… ${checked} checked, ${found} new ${found === 1 ? "match" : "matches"} so far.`
+      : `Loading founders and open roles for ${next.length} companies…`);
+    if (!await fetchCompanies(next)) { save(); return busy(false), false }
+    checked += next.length;
+    found += next.filter(c => c.founders && jf.ok(c)).length;
+    save();
+    if (!jf.active || found >= PAGE) break;
+  }
+  busy(false); progress();
+  return true;
 }
 
 async function apify(method, path, token, body) {
@@ -332,7 +399,7 @@ $("list").addEventListener("click", e => {
   const txt = b.dataset.a === "body" ? d.querySelector("pre").textContent : b.dataset.a === "subject" ? d.querySelector(".subj").textContent : to ? best(to).email : "";
   navigator.clipboard.writeText(txt).then(() => { const o = b.textContent; b.textContent = "Copied"; setTimeout(() => b.textContent = o, 1200) });
 });
-["q", "st", "hideSent", "hiring"].forEach(id => $(id).addEventListener(id === "q" ? "input" : "change", filter));
+["q", "st", "hideSent", "hiring", "role", "exp"].forEach(id => $(id).addEventListener(id === "q" || id === "role" ? "input" : "change", filter));
 $("all").onclick = e => {
   const open = e.target.textContent === "Expand all";
   document.querySelectorAll("details").forEach(d => { if (d.style.display !== "none") d.open = open });
